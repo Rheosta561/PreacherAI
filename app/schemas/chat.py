@@ -9,6 +9,7 @@ class ChatRequest(BaseModel):
         description="The message sent to the chatbot",
     )
 
-
-class ChatResponse(BaseModel):
-    message: str
+    conversation_id: str | None = Field(
+        default=None,
+        description="ID of an existing conversation",
+    )

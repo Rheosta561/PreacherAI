@@ -1,47 +1,67 @@
 import logging
-import os
 from collections.abc import AsyncIterator
 
-from dotenv import load_dotenv
-from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_groq import ChatGroq
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    SystemMessage,
+)
+
 from app.llm.groq_client import groq_llm
+from app.services.conversation_service import (
+    get_conversation_history,
+    save_conversation,
+)
 
 logger = logging.getLogger(__name__)
 
-load_dotenv()
-SYSTEM_PROMPT = """
-You are the fitness intelligence assistant for Preacher Clan,
-a fitness and workout-planning application.
+SYSTEM_PROMPT = (
+    "You are a helpful assistant for Preacher Clan, "
+    "a fitness and workout-planning application. "
+    "Give clear, accurate, and practical answers."
+)
 
-Your responsibilities:
-- Explain fitness concepts clearly.
-- Provide practical workout and training guidance.
-- Help users understand exercise techniques and programming.
-- Be honest when you lack sufficient information.
-- Avoid inventing personal workout data or claiming to have
-  accessed user information when no such access exists.
-
-Keep responses clear, useful, and appropriately concise.
-"""
-
-llm = groq_llm
+MAX_HISTORY_MESSAGES = 20
 
 
-async def stream_chat_response(message: str) -> AsyncIterator[str]:
+async def stream_chat_response(
+    conversation_id: str,
+    message: str,
+) -> AsyncIterator[str]:
+
+    history = get_conversation_history(conversation_id)
+
+    # Keep only the most recent messages to limit context growth.
+    history = history[-MAX_HISTORY_MESSAGES:]
+
     messages = [
-        SystemMessage(
-            content=(
-                SYSTEM_PROMPT.strip() + "\n\n"
-            )
-        ),
+        SystemMessage(content=SYSTEM_PROMPT),
+        *history,
         HumanMessage(content=message),
     ]
 
+    response_parts: list[str] = []
+
     try:
-        async for chunk in llm.astream(messages):
+        async for chunk in groq_llm.astream(messages):
             if isinstance(chunk.content, str) and chunk.content:
+                response_parts.append(chunk.content)
                 yield chunk.content
+
+        # Save the exchange only after generation completes.
+        assistant_response = "".join(response_parts)
+
+        updated_history = [
+            *get_conversation_history(conversation_id),
+            HumanMessage(content=message),
+            AIMessage(content=assistant_response),
+        ]
+
+        save_conversation(conversation_id, updated_history)
+
     except Exception:
-        logger.exception("Failed to stream chat response from LLM.")
+        logger.exception(
+            "Failed to generate response. Conversation ID: %s",
+            conversation_id,
+        )
         raise
