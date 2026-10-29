@@ -9,6 +9,10 @@ class Settings(BaseSettings):
 
     GROQ_API_KEY: str
     GROQ_MODEL: str 
+    NEO4J_URI: str = "bolt://localhost:7687"
+    NEO4J_USERNAME: str = "neo4j"
+    NEO4J_PASSWORD: str
+    NEO4J_DATABASE: str = "neo4j"
 
     model_config = SettingsConfigDict(
         env_file=".env",
