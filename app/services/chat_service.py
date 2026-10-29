@@ -5,36 +5,34 @@ from collections.abc import AsyncIterator
 from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
+from app.llm.groq_client import groq_llm
 
 logger = logging.getLogger(__name__)
 
 load_dotenv()
+SYSTEM_PROMPT = """
+You are the fitness intelligence assistant for Preacher Clan,
+a fitness and workout-planning application.
 
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-GROQ_MODEL = os.getenv(
-    "GROQ_MODEL",
-    "llama-3.3-70b-versatile",
-)
+Your responsibilities:
+- Explain fitness concepts clearly.
+- Provide practical workout and training guidance.
+- Help users understand exercise techniques and programming.
+- Be honest when you lack sufficient information.
+- Avoid inventing personal workout data or claiming to have
+  accessed user information when no such access exists.
 
-if not GROQ_API_KEY:
-    raise RuntimeError("GROQ_API_KEY is missing from the .env file")
+Keep responses clear, useful, and appropriately concise.
+"""
 
-
-llm = ChatGroq(
-    model=GROQ_MODEL,
-    api_key=GROQ_API_KEY,
-    temperature=0.7,
-    streaming=True,
-)
+llm = groq_llm
 
 
 async def stream_chat_response(message: str) -> AsyncIterator[str]:
     messages = [
         SystemMessage(
             content=(
-                "You are a helpful assistant for Preacher Clan, "
-                "a fitness and workout-planning application. "
-                "Give clear, accurate, and practical answers."
+                SYSTEM_PROMPT.strip() + "\n\n"
             )
         ),
         HumanMessage(content=message),
