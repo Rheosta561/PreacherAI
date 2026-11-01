@@ -2,16 +2,15 @@ fastapi
 uvicorn[standard]
 pydantic-settings
 python-dotenv
-langchain-core
-langchain-groq
+httpx
 langchain
-langchain-mcp-adapters
-nemoguardrails>=0.24.1,<1.0
-langchain-community
+langchain-core
+langchain-chroma
 langchain-text-splitters
-neo4j==6.1.0
-neomodel==7.0.0
-setuptools<81
-beautifulsoup4
+langchain-mcp-adapters
+langchain-groq
+langgraph
+nemoguardrails
+ddgs
 pypdf
-python-multipart
+# neomodel

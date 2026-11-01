@@ -1,361 +1,368 @@
-# Preacher Clan Fitness Intelligence — Backend
+# Preacher Clan Fitness Agent
 
-FastAPI backend for the Preacher Clan Fitness Intelligence application. Provides
-user, exercise, and workout management backed by Neo4j (via Neomodel 7.0.0),
-plus a knowledge ingestion pipeline that extracts structured fitness knowledge
-from PDF documents and web articles and persists it into Neo4j with source
-provenance.
+FastAPI service for a streaming fitness agent. It combines Groq-hosted chat,
+Chroma-backed RAG over physical activity training PDF(s), NVIDIA-hosted
+Nemotron 3.5 Embed 1B embeddings, NVIDIA-hosted Nemotron Safety Guard guardrails,
+fitness-focused web search, and the Preacher Clan OAuth-protected MCP tools.
+TTS is not part of this service.
 
-## Current scope
+## Features
 
-- **User / Exercise / Workout CRUD** — existing service and repository layer
-  backed by Neomodel `StructuredNode` models.
-- **Knowledge ingestion pipeline** — new. Loads PDF documents and public web
-  articles, extracts fitness entities and relationships using a Groq LLM
-  (LangChain structured output), validates against an approved ontology, and
-  persists the graph into Neo4j idempotently.
-- **GraphRAG / retrieval / chatbot / workout generation / vector search** —
-  not implemented. This is a knowledge-ingestion-only milestone.
+- **Multi-document RAG**: index uploaded PDFs and public web articles into one Chroma collection.
+- **Chroma Cloud**: optional hosted vector store instead of local persistence.
+- **Chat API auth**: `x-chatAuth-header` secret header protects all chat endpoints.
+- **Knowledge graph ingestion**: separate `/api/v1/ingest/*` endpoints populate Neo4j.
+- **Streaming chat**: Server-Sent Events with RAG citations, MCP tool calls, and guardrails.
 
-## Technology stack
+## Setup
 
-| Component | Version / source |
-|---|---|
-| FastAPI | >=0.162.0 |
-| Neomodel | 7.0.0 |
-| neo4j driver | 6.1.0 |
-| LangChain Core | >=1.7.1 |
-| LangChain Groq | >=1.1.3 |
-| LangChain | >=1.2.0 |
-| LangChain MCP Adapters | >=0.2.0 |
-| pydantic-settings | >=2.16.2 |
-| python-dotenv | >=1.2.4 |
-| uvicorn | >=0.54.0 |
+Requirements: Python 3.12+, `uv`, a running Preacher Clan backend/MCP server,
+a Groq API key, and an NVIDIA API key for hosted guardrail and embedding
+inference.
 
-Optional dependencies declared in `pyproject.toml` / `requirements.txt` (install
-with `uv add` — see below):
+### 1. Configure and start dependencies
 
-- `pypdf` — PDF text extraction
-- `beautifulsoup4` — web article readability (preferred over stdlib fallback)
-- `langchain-community` — declared; available if needed
-- `langchain-mcp-adapters` — connects the fitness agent to the Node backend's
-  OAuth-protected MCP server
-- `langchain-text-splitters` — LangChain recursive text splitting (preferred
-  over pure-Python fallback)
-
-## Prerequisites
-
-- Python >= 3.12
-- [`uv`](https://github.com/astral-sh/uv) package manager
-- A running Neo4j instance (default: `bolt://localhost:7687`)
-
-## Environment variables
-
-Copy `.env.example` to `.env` and fill in secrets. Placeholders shown; do not
-commit real values:
-
-| Variable | Description | Default |
-|---|---|---|
-| `GROQ_API_KEY` | Groq API key for LLM extraction | (required) |
-| `GROQ_MODEL` | Groq model name | (required) |
-| `NEO4J_URI` | Neo4j Bolt URI | `bolt://localhost:7687` |
-| `NEO4J_USERNAME` | Neo4j username | `neo4j` |
-| `NEO4J_PASSWORD` | Neo4j password | (required) |
-| `NEO4J_DATABASE` | Neo4j database name | `neo4j` |
-| `PREACHERCLAN_MCP_URL` | Node backend Streamable HTTP endpoint, e.g. `https://api.example.com/mcp` | (unset) |
-| `INGESTION_MAX_CONCURRENCY` | Maximum parallel chunk extraction calls | `4` |
-| `NEMO_GUARDRAILS_CONFIG` | NeMo Guardrails configuration directory | `config/guardrails` |
-| `NVIDIA_NIM_BASE_URL` | OpenAI-compatible NVIDIA NIM safety-model URL | `http://localhost:8000/v1` |
-| `APP_NAME` | Application name | `Preacher Clan Fitness Intelligence` |
-| `APP_ENV` | Environment | `development` |
-| `APP_HOST` | Bind host | `127.0.0.1` |
-| `APP_PORT` | Bind port | `8000` |
-
-## Dependency installation
+From the chat-service root:
 
 ```bash
-cd /path/to/lagertha-preacherclan
+cp .env.example .env
+# Edit .env and set GROQ_API_KEY, NVIDIA_API_KEY, and CHAT_AUTH_SECRET. Do not commit .env.
 uv sync
 ```
 
-If you want PDF and web-article loading with the preferred libraries, install
-the optional dependencies (declared in `pyproject.toml`):
+Start the Preacher Clan backend from its own project using its normal
+development command. The backend must have MCP OAuth enabled and reachable at
+the URLs configured in `.env`.
+
+Chat inference runs through Groq using `GROQ_MODEL`. Embedding inference is
+remote:
+`nvidia/nemotron-3.5-embed-1b` is called at NVIDIA's hosted preview endpoint;
+the endpoint is listed as free, but is subject to NVIDIA's trial terms, quotas,
+and availability. The NVIDIA model is not downloaded into this app. NVIDIA's
+hosted API accepts `input_type=passage` for indexing and `input_type=query`
+for retrieval; those modes must match the intended use.
+
+At startup, the service does **not** build the RAG vector index. Use the RAG
+index endpoints below to upload PDF bytes or provide a public article URL.
+They extract and chunk text, generate NVIDIA Nemotron embeddings, and store
+vectors in Chroma. This is separate from `/api/v1/ingest/*`, which writes
+structured knowledge to Neo4j. The vector index is stored in `.chroma/` (or
+Chroma Cloud when configured); mount `.chroma/` as a persistent volume when
+using local Chroma.
+
+The Docker image does **not** contain any PDF asset files or a pre-built
+Chroma index. You must run ingestion against the running container after it
+starts.
+
+### 2. Start the chat API
+
+In a separate terminal, from the chat-service root:
 
 ```bash
-uv add pypdf beautifulsoup4 langchain-text-splitters
+uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-The pipeline degrades gracefully when these are missing: PDF loading reports a
-clear "pypdf not installed" error, web loading falls back to stdlib
-`html.parser`, and text splitting falls back to a pure-Python implementation.
+Wait for the service to be ready (check `GET /health`), then index at least one
+document before sending chat requests.
 
-## Neo4j startup and schema
+### Index a PDF or web article for RAG
 
-Start Neo4j (e.g. via Docker or Neo4j Desktop), then run the FastAPI app:
+PDF indexing accepts a direct multipart file upload, so the service does not
+need access to a path on your computer. Web indexing fetches and extracts the
+article at a public HTTP(S) URL.
 
 ```bash
-uv run uvicorn app.main:app --reload
-```
+# Upload and index a local PDF (50 MB maximum)
+curl -X POST http://localhost:8000/api/v1/rag/index/pdf \
+  -F "file=@/absolute/path/to/manual.pdf"
 
-On startup, the lifespan calls `configure_neomodel()` and
-`install_schema()` (from `app/db/schema.py`), which installs all Neomodel
-indexes and constraints idempotently. No documents are ingested automatically
-at startup.
-
-## Ingestion pipeline
-
-Documents are not ingested automatically at startup. Ingestion is available
-from Python and through the REST endpoints below.
-
-### Public entry point
-
-```python
-from app.ingestion.pipeline import IngestionPipeline, ingest_source
-
-# Convenience wrapper (default pipeline):
-result = ingest_source("/path/to/document.pdf")
-
-# Or with custom stages:
-pipeline = IngestionPipeline(
-    loader=DocumentLoader(),
-    splitter=TextSplitter(),
-    extractor=GraphExtractor(),
-    validator=GraphValidator(),
-    persistence=GraphPersistence(),
-)
-result = pipeline.ingest("https://example.com/article")
-```
-
-### REST API endpoint
-
-Ingestion is also available as a REST endpoint (no ingestion happens at
-startup; it must be called explicitly):
-
-```bash
-# Start the server
-uv run uvicorn app.main:app --reload
-
-# Ingest a PDF
-curl -X POST "http://127.0.0.1:8000/api/v1/ingest" \
+# Fetch and index a public web article
+curl -X POST http://localhost:8000/api/v1/rag/index/web \
   -H "Content-Type: application/json" \
-  -d '{"source": "/path/to/document.pdf"}'
-
-# Ingest a web article
-curl -X POST "http://127.0.0.1:8000/api/v1/ingest" \
-  -H "Content-Type: application/json" \
-  -d '{"source": "https://example.com/article"}'
+  -d '{"url":"https://example.com/article"}'
 ```
 
-The endpoint is `POST /api/v1/ingest` with a JSON body `{"source": "..."}`.
-It returns the full `IngestionResult` report, including `success`,
-`persisted_entities`, `persisted_relationships`, `provenance_edges`,
-`source_document_uid`, `errors`, and `warnings`. A `500` is returned only for
-unexpected server errors; load/validation failures are returned as `200` with
-`success=False` and details in `errors`/`warnings`.
+The response reports `success`, `chunks_indexed`, and `already_indexed`.
+Repeated indexing of an unchanged source does not add duplicate chunks;
+updated article content replaces its prior chunks. Confirm the vector index is
+ready with `GET /health` (`rag_index_ready: true`). NVIDIA hosted embedding
+inference requires `NVIDIA_API_KEY`.
 
-For remote uploads use `POST /api/v1/ingest/upload` as `multipart/form-data`
-with a `file` field containing a PDF. This avoids requiring the API server to
-have a path on the caller's machine. Text extraction preserves page numbers;
-chunk extraction uses the shared LangChain structured-output chain and bounded
-async concurrency (default 4) so a 128-page training manual is processed as
-many small requests instead of one oversized LLM prompt. Concurrency can be
-lowered to respect provider rate limits. No LLM response cache is enabled by
-default because document text may be private and cache persistence requires an
-explicit retention policy.
+### Docker
 
-`ingest(source: str) -> IngestionResult` accepts a local PDF file path or a
-publicly accessible HTTP(S) article URL. It returns an `IngestionResult`
-dataclass with fields including `success`, `load_ok`, `source_type`,
-`title`, `page_count`, `chunk_count`, `extracted_entities`,
-`extracted_relationships`, `validated_entities`, `validated_relationships`,
-`persisted_entities`, `persisted_relationships`, `provenance_edges`,
-`source_document_uid`, `source_key`, `errors`, and `warnings`.
-
-### Supported input formats
-
-- **Local PDF file path** — text is extracted page by page; page markers
-  (`[[PAGE N]]`) are embedded so chunks carry page-level provenance. Empty,
-  unreadable, or text-free (scanned without OCR) PDFs are handled gracefully.
-- **Public article URL** — fetched with `requests`; readable text and title are
-  extracted. HTTP failures, inaccessible pages, non-HTML content, and empty
-  content are reported as load errors. No authentication, paywall, or
-  access-restriction bypass is attempted.
-
-### Pipeline stages
-
-1. Document loading + text extraction (`app/ingestion/document_loader.py`)
-2. Text cleaning (`app/ingestion/pipeline.py`)
-3. Text chunking with overlap (`app/ingestion/text_splitter.py`)
-4. LLM-based entity/relationship extraction constrained to ontology
-   (`app/ingestion/graph_extractor.py`), concurrently with a bounded semaphore
-5. Validation and normalization (`app/ingestion/graph_validator.py`)
-6. Entity deduplication (`app/ingestion/graph_validator.py` +
-   `app/ingestion/graph_persistence.py`)
-7. Graph persistence (`app/ingestion/graph_persistence.py`)
-8. Ingestion result reporting (`app/ingestion/pipeline.py`)
-
-## Graph ontology
-
-## LangChain fitness agent and MCP authentication
-
-The Node backend exposes a Streamable HTTP MCP server at `/mcp` with three
-tools: `get_user_context` (`mcp:read:user`), `get_current_workout_split`
-(`mcp:read:split`), and `update_workout_split` (`mcp:write:split`). MCP identity
-and scopes come from its OAuth 2.1 authorization-code + PKCE access token. The
-REST `/auth/login` token is not accepted by MCP. Configure MCP URLs and secrets
-in the Node backend as described in that backend's README, then complete OAuth
-consent to obtain an MCP access token. Do not store a user token in this
-service's environment.
-
-`app.services.fitness_agent.create_fitness_agent(mcp_oauth_access_token)`
-creates a LangChain agent with those scoped tools. Provide a token issued for
-the current user/grant; the Node MCP server validates it and binds tool
-execution to the grant's user. The factory intentionally does not accept a
-user ID or a REST token. Keep OAuth refresh/token acquisition in the trusted
-client/session layer and pass the current short-lived access token to the
-factory. Tool descriptions carry write confirmation, workout replacement,
-scope and verified-video requirements. The existing streaming `/api/v1/chat`
-route remains the general chat endpoint; connect the authenticated application
-session to this factory before exposing account-specific tools through chat.
-
-### NVIDIA NeMo Guardrails and human review
-
-The agent uses NVIDIA NeMo Guardrails `GuardrailsMiddleware` on the LangChain
-agent loop. `config/guardrails/config.yml` runs NVIDIA Nemotron content safety
-checks on user input and assistant output, plus jailbreak heuristics on input.
-Set `NVIDIA_NIM_BASE_URL` to a running NVIDIA NIM content-safety deployment;
-the default assumes a local OpenAI-compatible NIM at `http://localhost:8000/v1`.
-Guardrail model calls add latency and use the NIM deployment's capacity.
-
-`update_workout_split` is wrapped by LangChain's
-`HumanInTheLoopMiddleware`. The agent requires a LangGraph checkpointer and a
-stable per-user conversation `thread_id`; when a write is proposed, invocation
-pauses and returns interrupt data for the UI to show the user. Resume the same
-thread with an explicit `approve`, `edit`, or `reject` decision. Approval is
-required in addition to MCP's `mcp:write:split` scope and the backend's own
-validation/audit checks. Keep checkpoint storage durable in production so a
-pending approval survives process restarts, and scope thread IDs to the
-authenticated session.
-
-The helper `invoke_fitness_agent` supports initial calls and decisions. The API
-route must expose the returned interrupt for review and resume the same thread;
-the existing plain streaming `/api/v1/chat` route does not yet do this wiring.
-
-### Node labels
-
-| Label | Required properties | Unique constraints / indexes | Description |
-|---|---|---|---|
-| `User` | `name`, `email` | `uid` (unique), `email` (unique) | Application user |
-| `Exercise` | `name` | `uid` (unique) | Physical exercise |
-| `Workout` | `name` | `uid` (unique) | Collection of exercises |
-| `SourceDocument` | `title`, `source_type`, `source_key` | `uid` (unique), `source_key` (unique) | Ingested PDF or article |
-| `Muscle` | `name` | `uid` (unique), `name` (unique) | Anatomical muscle |
-| `Equipment` | `name` | `uid` (unique), `name` (unique) | Exercise equipment |
-| `TrainingPrinciple` | `name` | `uid` (unique), `name` (unique) | Training principle |
-
-### Relationship types (direction: source → target)
-
-| Type | Source | Target | Relationship model | Notes |
-|---|---|---|---|---|
-| `CONTAINS_EXERCISE` | `Workout` | `Exercise` | `WorkoutExercise` (has `order` property) | Exercise order within workout |
-| `TARGETS` | `Exercise` | `Muscle` | — | Muscle targeted by exercise |
-| `REQUIRES_EQUIPMENT` | `Exercise` | `Equipment` | — | Equipment required |
-| `VARIATION_OF` | `Exercise` | `Exercise` | — | Exercise variation |
-| `MENTIONED_IN` | Exercise, Workout, Muscle, Equipment, TrainingPrinciple | `SourceDocument` | — | Source provenance |
-| `SUPPORTED_BY` | `TrainingPrinciple` | `SourceDocument` | — | Document supporting a principle |
-
-## Deduplication and source provenance
-
-- **Entity dedup**: Nodes are found or created by canonical `name` within each
-  entity type. `Muscle`, `Equipment`, and `TrainingPrinciple` have a
-  database-level `unique_index` on `name`. `Exercise` and `Workout` are looked
-  up by `name` before creation. Application-level dedup also occurs within a
-  single extraction (case-insensitive by normalized name).
-- **SourceDocument dedup**: Identified by `source_key` (URL for web articles,
-  file path for PDFs). Re-ingesting the same source reuses the existing
-  `SourceDocument` node.
-- **Provenance**: Every extracted entity connects to its `SourceDocument` via
-  `MENTIONED_IN`. `TrainingPrinciple` additionally connects via
-  `SUPPORTED_BY`. Chunks carry `chunk_id = "<source>#<index>"` and
-  `page_number` (PDFs only). This provides **source-level provenance**.
-- **Fact-level traceability**: Individual relationships do **not** store
-  chunk-level provenance; provenance is at the source-document level, not the
-  individual fact or passage level.
-
-## Running tests
+Build and run with Docker:
 
 ```bash
-# All tests
-uv run python -m unittest discover -s tests
-
-# Ingestion unit + integration tests only
-uv run python -m unittest discover -s tests/ingestion -p "test_*.py"
-
-# Existing service integration tests (real Neo4j)
-uv run python -m unittest tests.integration.test_services
+docker build -t preacherclan-fitness .
+docker run -p 8000:8000 --env-file .env preacherclan-fitness
 ```
 
-Test results (against real Neo4j where applicable): **94 tests, all passing**
-— 56 ingestion tests (mocked unit tests + Neo4j integration tests) and
-38 existing service integration tests. No live Groq or external network calls
-are made in any test.
+Or with Docker Compose:
 
-The ingestion integration tests (`tests/ingestion/test_ingestion_integration.py`)
-run against a real Neo4j database but mock the document loader and LLM
-extractor (no live Groq or network calls). They validate persistence,
-deduplication, idempotency, provenance, invalid-relationship rejection,
-instructions preservation, property preservation, and required-property/UID
-constraints.
-
-## Known limitations
-
-- **No live Groq extraction validated in tests** — integration tests mock the
-  LLM extractor; real Groq calls require network access.
-- **PDF ingestion not validated end-to-end with real binary PDFs** — tests use
-  mocked `LoadedDocument` objects for the PDF path; graceful-error testing
-  covers both missing `pypdf` and unreadable PDF files.
-- **Exact-name matching only** — entity dedup matches on canonical name
-  (case-insensitive); no fuzzy, alias, or semantic matching.
-- **Source-level provenance only** — individual facts/relationships do not
-  retain chunk-level or passage-level traceability.
-- **No REST ingestion endpoint** — pipeline is Python-callable only.
-- **No automatic ingestion at startup** — ingestion must be invoked explicitly.
-- **Persistence is not transactional** — individual node saves and relationship
-  creates are separate Neo4j writes; a mid-run failure can leave partial graph
-  data.
-- **Concurrency safety not guaranteed** — `Exercise.name` and `Workout.name`
-  lack database-level unique indexes; concurrent ingestion of the same name
-  could create duplicate nodes (single-process dedup only).
-
-## Project structure (relevant to ingestion)
-
+```bash
+docker-compose up --build
 ```
-app/
-  ingestion/
-    __init__.py          # Exports IngestionPipeline, IngestionResult
-    document_loader.py   # Stage 1-2: PDF + web loading, text extraction
-    text_splitter.py     # Stage 4: chunking
-    graph_extractor.py   # Stage 5: LLM extraction (Groq + structured output)
-    graph_validator.py   # Stage 6: validation, normalization, dedup
-    graph_persistence.py # Stages 7-8: Neo4j persistence, provenance
-    pipeline.py          # Stage 9: orchestration + reporting
-  models/
-    exercise.py          # Exercise node (+ targets, requires_equipment, ...)
-    workout.py           # Workout node + WorkoutExercise rel model (order)
-    user.py              # User node (existing)
-    source_document.py   # SourceDocument node (new)
-    muscle.py            # Muscle node (new)
-    equipment.py         # Equipment node (new)
-    training_principle.py # TrainingPrinciple node (new)
-    __init__.py          # Registers all models with Neomodel
-  db/
-    schema.py            # install_schema() — installs all constraints/indexes
-    neomodel_config.py   # configure_neomodel() — binds Neo4j connection
-  core/
-    config.py            # Settings (env vars)
-  llm/
-    groq_client.py       # groq_llm — ChatGroq instance
-tests/
-  ingestion/             # Ingestion unit + integration tests
-  integration/           # Existing service integration tests (real Neo4j)
+
+The image contains no PDFs or pre-built index. Upload a PDF and index article
+URLs after the container starts. Persist local Chroma data across restarts:
+
+```bash
+docker run -p 8000:8000 --env-file .env -v preacherclan-chroma:/app/.chroma preacherclan-fitness
 ```
+
+## Guardrails
+
+NeMo Guardrails checks both input and output with NVIDIA's hosted Nemotron
+Safety Guard model. This replaces the local jailbreak heuristic, so PyTorch,
+Transformers, and local detector weights are not needed. The hosted NVIDIA
+endpoint is a free preview and may rate-limit requests. The agent prompt also
+limits answers to fitness/exercise topics, treats retrieved text as untrusted
+references, and avoids medical diagnosis.
+
+## Authentication and MCP permissions
+
+### Chat API secret header
+
+Every chat request must include the `x-chatAuth-header` header with a value
+matching `CHAT_AUTH_SECRET` from `.env`. Requests without a matching header
+receive `401 Unauthorized`.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/chat \
+  -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
+  -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"According to the training manual, what activity guidance applies to adults?","conversation_id":"smoke-1"}'
+```
+
+### Preacher Clan login token
+
+Send the normal Preacher Clan login access token as `Authorization: Bearer ...`.
+Before opening the stream, chat forwards it to `/mcp/oauth/chat-token`. The
+backend validates the user and issues a short-lived read-only MCP token bound
+to that user. This enables user profile and current split tools.
+
+Split changes require a separate MCP OAuth grant with `mcp:write:split`. The
+frontend can pass that user-consented token in `X-PreacherClan-MCP-Token`. The
+chat service asks the backend to validate the token and confirm it belongs to
+the same login user. Login alone never grants write access. Writes pause for
+Human-in-the-Loop approval and resume with `approval_decision: approve` or
+`reject` on the same conversation.
+
+## Context window and automatic compaction
+
+Set `GROQ_CONTEXT_WINDOW_TOKENS` to the context limit the service should
+manage. When estimated conversation size reaches
+`CONTEXT_COMPACTION_THRESHOLD` of that limit, the service streams
+`context_compaction` and `context_compaction_delta` SSE events while Groq
+summarizes older turns. It then replaces older checkpoint messages with the
+summary, keeps the configured recent turns verbatim, and continues the current
+request using the compacted history. The summary remains in the same
+user/conversation thread for later turns while this service process is running
+(the current LangGraph checkpointer is in memory).
+
+Token use is estimated from message text (roughly four characters per token),
+so leave headroom for system instructions, MCP tool schemas, and retrieved
+passages. The summarization request also uses Groq inference.
+
+## Chat API and UI event protocol
+
+`POST /api/v1/chat` returns Server-Sent Events. The first event includes the
+conversation ID and `schema_version: 1`; all event data is JSON. The frontend
+can map typed components to cards, tables, source lists, or other UI views.
+
+### 3. Check readiness and get a user token
+
+After the API reports that startup indexing is complete, check health and
+interactive API docs:
+
+```bash
+curl -sS http://127.0.0.1:8000/health
+open http://127.0.0.1:8000/docs
+```
+
+Health should return `"rag_index_ready": true`. Log in through the Preacher Clan
+application and export that user's login `accessToken` in the terminal running
+the curl commands. The chat service validates this token with the backend; it
+does not accept a user ID as a substitute.
+
+```bash
+export PREACHERCLAN_ACCESS_TOKEN='<accessToken-from-login>'
+```
+
+### 3.5. Ingest documents before chatting
+
+The chat API has no passages to retrieve until you ingest at least one
+document. Ingest a local PDF or article URL:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/ingest \
+  -H "Content-Type: application/json" \
+  -d '{"source": "./Physical_Activity_Guidelines_2nd_edition.pdf"}'
+
+# Or ingest many sources at once:
+curl -X POST http://localhost:8000/api/v1/ingest/batch \
+  -H "Content-Type: application/json" \
+  -d '{"sources": ["./Physical_Activity_Guidelines_2nd_edition.pdf"]}'
+```
+
+Wait for ingestion to complete (check the `success` flag in the response),
+then proceed to the smoke tests.
+
+### 4. Smoke-test manual RAG and streaming
+
+This request should stream `conversation`, `status`, `tool_start`, a
+`training_references` UI component when the agent searches the PDF, `text_delta`
+events, and `done`:
+
+```bash
+curl -N -X POST http://localhost:8000/api/v1/chat \
+  -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
+  -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"According to the training manual, what activity guidance applies to adults? Cite the pages.","conversation_id":"rag-smoke-1"}'
+```
+
+`curl -N` keeps the connection open and displays each SSE event as it arrives.
+Reuse the returned `conversation_id` on follow-up messages to continue that
+conversation.
+
+### 5. Smoke-test fitness web search
+
+Ask for a current evidence-based answer; the agent should call the fitness-only
+search tool and emit a `fitness_sources` component with the result URLs:
+
+```bash
+curl -N -X POST http://localhost:8000/api/v1/chat \
+  -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
+  -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"Find current authoritative guidance on warming up before strength training and cite the sources.","conversation_id":"web-search-smoke-1"}'
+```
+
+### 6. Smoke-test authenticated MCP reads
+
+This should invoke the authenticated MCP tools and emit a `workout_split`
+component. The backend resolves the account from the login token:
+
+```bash
+curl -N -X POST http://localhost:8000/api/v1/chat \
+  -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
+  -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"Show my current workout split","conversation_id":"mcp-read-smoke-1"}'
+```
+
+### 7. Optional write/Human-in-the-Loop check
+
+Only do this with a dedicated test account and after completing the MCP OAuth
+consent flow for `mcp:write:split`. Never use a production account for a write
+smoke test. Export the separately granted token:
+
+```bash
+export PREACHERCLAN_MCP_TOKEN='<consented-mcp-access-token>'
+```
+
+Pass it as `X-PreacherClan-MCP-Token`. The service asks the backend to confirm
+that the MCP token is valid and belongs to the same user as the login token.
+Request a change using a test split/day, review the `approval_required` proposal,
+then resume the same conversation with an explicit decision:
+
+```bash
+curl -N -X POST http://localhost:8000/api/v1/chat \
+  -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
+  -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
+  -H "X-PreacherClan-MCP-Token: $PREACHERCLAN_MCP_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"On my test account, replace Monday with 3 sets of bodyweight squats for 10 reps and 3 sets of push-ups for 8 reps. Do not include tutorial videos.","conversation_id":"write-smoke-1"}'
+```
+
+If the agent asks a follow-up, answer it in the same conversation. Once it
+emits a proposal and `approval_required`, approve or reject it explicitly:
+
+```bash
+curl -N -X POST http://localhost:8000/api/v1/chat \
+  -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
+  -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
+  -H "X-PreacherClan-MCP-Token: $PREACHERCLAN_MCP_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"Confirm the reviewed test workout change","conversation_id":"write-smoke-1","approval_decision":"approve"}'
+```
+
+Use `"reject"` to decline the pending update. Send both tokens on each chat
+request. Login alone grants read-only MCP access. Use HTTPS outside local
+development and never put tokens in URLs or logs.
+
+### Ingest multiple documents
+
+Ingest many PDFs or article URLs at once:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/ingest/batch \
+  -H "Content-Type: application/json" \
+  -d '{"sources": ["./data/manual1.pdf", "./data/manual2.pdf", "https://example.com/article"]}'
+```
+
+Each source is ingested independently; a failure on one source does not stop
+the others. The response includes per-source results plus aggregate counts.
+
+### Expected SSE events
+
+| Event | Purpose |
+|---|---|
+| `conversation` | conversation ID and protocol version |
+| `status` | agent state such as `thinking` |
+| `text_delta` | streamed assistant text |
+| `context_compaction` | compaction start/completion and token estimates |
+| `context_compaction_delta` | streamed summary text during compaction |
+| `tool_start` | tool about to run |
+| `ui_component` | typed MCP, RAG, or web-search data |
+| `approval_required` | workout change awaiting user approval |
+| `done` / `error` | stream completion or generic failure |
+
+UI component names: `profile_card`, `workout_split`, `workout_update`,
+`training_references` (page, text, source), and `fitness_sources` (title, URL,
+snippet, source host). The `training_references` payload lets the UI display
+document citations separately from assistant prose.
+
+## Fitness web search
+
+The `fitness_web_search` tool adds exercise and strength-training context,
+limits result volume, and filters results to CDC, HHS, WHO, PubMed/NIH, ACE,
+ACSM, NHS, and Mayo Clinic. It uses open-source DDGS without an API key.
+Search providers may rate-limit or change; results outside the host allowlist
+are discarded.
+
+## Configuration
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `PREACHERCLAN_BACKEND_URL` | REST backend for token exchange | `http://localhost:3000` |
+| `PREACHERCLAN_MCP_URL` | MCP endpoint | `http://localhost:3000/mcp` |
+| `GROQ_API_KEY` | Groq hosted chat API key | Required |
+| `GROQ_MODEL` | hosted tool-calling chat model | `llama-3.3-70b-versatile` |
+| `GROQ_CONTEXT_WINDOW_TOKENS` | context budget used to trigger compaction | `131072` |
+| `CONTEXT_COMPACTION_THRESHOLD` | fraction of context budget that triggers compaction | `0.8` |
+| `CONTEXT_KEEP_RECENT_TURNS` | recent user turns kept verbatim after compaction | `4` |
+| `CONTEXT_SUMMARY_MAX_TOKENS` | maximum tokens for compacted summary | `1200` |
+| `NVIDIA_API_KEY` | NVIDIA hosted guardrail and embedding API key | Required |
+| `NVIDIA_EMBEDDING_MODEL` | embedding model ID | `nvidia/nemotron-3.5-embed-1b` |
+| `NVIDIA_EMBEDDING_DIMENSIONS` | Chroma vector size | `2048` |
+| `NVIDIA_EMBEDDING_BATCH_SIZE` | texts sent per embedding request | `16` |
+| `RAG_PDF_PATH` | Optional initial PDF path or directory for `initialize_vector_store()` | `Physical_Activity_Guidelines_2nd_edition.pdf` |
+| `CHROMA_PERSIST_DIRECTORY` | persistent vector storage | `.chroma` |
+| `CHROMA_USE_CLOUD` | use Chroma Cloud instead of local persistence | `false` |
+| `CHROMA_CLOUD_API_KEY` | Chroma Cloud API key | Required when cloud enabled |
+| `CHROMA_CLOUD_TENANT` | Chroma Cloud tenant | Required when cloud enabled |
+| `CHROMA_CLOUD_DATABASE` | Chroma Cloud database | Required when cloud enabled |
+| `RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP` | chunking settings in characters | `900` / `120` |
+| `RAG_INDEX_CHUNK_BATCH_SIZE` | chunks added to Chroma per batch | `32` |
+| `RAG_TOP_K` | retrieved passages per manual search | `4` |
+| `INGESTION_MAX_CONCURRENCY` | max concurrent chunk LLM extractions during ingestion | `4` |
+| `CHAT_AUTH_SECRET` | secret compared against `x-chatAuth-header` for chat API access | Required |
+| `NEMO_GUARDRAILS_CONFIG` | NeMo policy directory | `config/guardrails` |
+
+`GET /health` reports service and vector-index readiness. The API returns `401`
+when the login token is missing or invalid, `401` when the chat auth header is
+missing or invalid, `403` when an MCP token is invalid or belongs to a different
+user, and `502` when the Preacher Clan backend cannot be reached.

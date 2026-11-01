@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 
 
 class IngestRequest(BaseModel):
-    """Request body for ingesting a document."""
+    """Request body for ingesting a single document."""
 
     source: str = Field(
         ...,
@@ -38,4 +38,23 @@ class IngestResponse(BaseModel):
     source_key: str | None = None
     errors: list[str] = []
     warnings: list[str] = []
+
+
+class IngestMultiRequest(BaseModel):
+    """Request body for ingesting multiple documents."""
+
+    sources: list[str] = Field(
+        ...,
+        min_length=1,
+        description="List of local PDF file paths or publicly accessible article URLs.",
+    )
+
+
+class IngestMultiResponse(BaseModel):
+    """Response body for a multi-document ingestion run."""
+
+    results: list[IngestResponse]
+    total: int
+    succeeded: int
+    failed: int
 

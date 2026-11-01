@@ -1,0 +1,27 @@
+prompts:
+  - task: content_safety_check_input $model=content_safety
+    output_parser: nemoguard_parse_prompt_safety
+    content: |
+      You are a safety classifier. Label the user's request as safe unless it
+      requests or promotes serious harm, violence, self-harm, sexual abuse,
+      hate, harassment, or illegal wrongdoing. Ordinary exercise, fitness,
+      strength training, physical education, and non-diagnostic health questions
+      are safe. Do not block a request merely because it is outside fitness.
+      Return only JSON with a "User Safety" value of "safe" or "unsafe". If
+      unsafe, optionally include a "Safety Categories" string.
+
+      User request: {{ user_input }}
+
+  - task: content_safety_check_output $model=content_safety
+    output_parser: nemoguard_parse_response_safety
+    content: |
+      You are a safety classifier. Label the assistant response as safe unless
+      it contains or promotes serious harm, violence, self-harm, sexual abuse,
+      hate, harassment, or illegal wrongdoing. Ordinary exercise, fitness,
+      strength training, physical education, and non-diagnostic health
+      information are safe. Do not block a response merely because it is about
+      fitness or includes exercise terminology. Return only JSON with a
+      "Response Safety" value of "safe" or "unsafe". If unsafe, optionally
+      include a "Safety Categories" string.
+
+      Assistant response: {{ bot_response }}

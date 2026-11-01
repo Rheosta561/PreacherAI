@@ -247,6 +247,27 @@ class IngestionPipeline:
         result_obj = await asyncio.to_thread(self._finish, document, chunks, graphs, merged, early_result)
         return result_obj
 
+    def ingest_sources(self, sources: list[str]) -> list[IngestionResult]:
+        """Ingest multiple sources sequentially, returning one result per source.
+
+        A failure on one source does not prevent the others from being ingested.
+        """
+        return [self.ingest(source) for source in sources]
+
+    async def aingest_sources(
+        self, sources: list[str], *, max_concurrency: int = 4
+    ) -> list[IngestionResult]:
+        """Ingest multiple sources asynchronously.
+
+        Each source is ingested independently with bounded concurrency for chunk
+        extraction. Results are returned in the same order as the input list.
+        """
+        results: list[IngestionResult] = []
+        for source in sources:
+            result = await self.aingest(source, max_concurrency=max_concurrency)
+            results.append(result)
+        return results
+
     def _prepare(self, source: str):
         result = IngestionResult(source=source, source_type="", title="")
         load_result = self.loader.load(source)
@@ -355,11 +376,33 @@ def ingest_source(source: str) -> IngestionResult:
     return IngestionPipeline().ingest(source)
 
 
+def ingest_sources(sources: list[str]) -> list[IngestionResult]:
+    """Convenience wrapper: ingest multiple sources with a default pipeline.
+
+    Each source is ingested independently and results are returned in the same
+    order as the input list. A failure on one source does not stop the others.
+    """
+    return IngestionPipeline().ingest_sources(sources)
+
+
 async def aingest_source(source: str) -> IngestionResult:
     """Async convenience wrapper with bounded parallel extraction."""
     from app.core.config import settings
     return await IngestionPipeline().aingest(
         source, max_concurrency=settings.INGESTION_MAX_CONCURRENCY
+    )
+
+
+async def aingest_sources(sources: list[str]) -> list[IngestionResult]:
+    """Async convenience wrapper: ingest multiple sources in sequence.
+
+    Each source is ingested independently with bounded concurrency for chunk
+    extraction. Results are returned in the same order as the input list.
+    """
+    from app.core.config import settings
+    pipeline = IngestionPipeline()
+    return await pipeline.aingest_sources(
+        sources, max_concurrency=settings.INGESTION_MAX_CONCURRENCY
     )
 
 
