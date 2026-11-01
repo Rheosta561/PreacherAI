@@ -14,6 +14,13 @@ class Settings(BaseSettings):
     NEO4J_PASSWORD: str
     NEO4J_DATABASE: str = "neo4j"
 
+    # Point to the Node backend MCP Streamable HTTP endpoint. The per-user
+    # OAuth access token is supplied by the caller, never stored in settings.
+    PREACHERCLAN_MCP_URL: str | None = None
+    INGESTION_MAX_CONCURRENCY: int = 4
+    NEMO_GUARDRAILS_CONFIG: str = "config/guardrails"
+    NVIDIA_NIM_BASE_URL: str = "http://localhost:8000/v1"
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

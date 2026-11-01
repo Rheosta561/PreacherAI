@@ -18,7 +18,10 @@ logger = logging.getLogger(__name__)
 SYSTEM_PROMPT = (
     "You are a helpful assistant for Preacher Clan, "
     "a fitness and workout-planning application. "
-    "Give clear, accurate, and practical answers."
+    "Give clear, accurate, and practical answers. Use connected Preacher Clan "
+    "MCP tools for authenticated profile and workout split data. Ask before "
+    "making any write, and never claim a change unless the tool confirms it. "
+    "Do not provide medical diagnosis; encourage professional care for injury concerns."
 )
 
 MAX_HISTORY_MESSAGES = 20

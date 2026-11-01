@@ -1,6 +1,24 @@
-from neomodel import RelationshipTo, StringProperty, StructuredNode, UniqueIdProperty
+from neomodel import (
+    IntegerProperty,
+    RelationshipTo,
+    StringProperty,
+    StructuredNode,
+    StructuredRel,
+    UniqueIdProperty,
+)
 
 from app.models.exercise import Exercise
+from app.models.source_document import SourceDocument
+
+
+class WorkoutExercise(StructuredRel):
+    """Relationship model for ``Workout -> Exercise`` (``CONTAINS_EXERCISE``).
+
+    Stores the position of the exercise within the workout when the order is
+    explicitly stated in the source.
+    """
+
+    order = IntegerProperty()
 
 
 class Workout(StructuredNode):
@@ -10,4 +28,8 @@ class Workout(StructuredNode):
     name = StringProperty(required=True)
     description = StringProperty()
 
-    exercises = RelationshipTo(Exercise, "CONTAINS_EXERCISE")
+    exercises = RelationshipTo(
+        Exercise, "CONTAINS_EXERCISE", model=WorkoutExercise
+    )
+    mentioned_in = RelationshipTo(SourceDocument, "MENTIONED_IN")
+
