@@ -13,7 +13,6 @@ from app.core.config import settings
 from app.services.fitness_agent import (
     create_fitness_agent,
     exchange_login_token_for_mcp,
-    get_preacherclan_tools,
     validate_user_mcp_token,
 )
 from app.services.fitness_search import fitness_web_search
@@ -115,49 +114,6 @@ def _assistant_text_from_state(output) -> str:
     return ""
 
 
-def _is_current_split_question(message: str) -> bool:
-    text = message.lower()
-    return any(phrase in text for phrase in (
-        "my workout split", "my current split", "my training split",
-        "what split do i have", "what is my split", "show my split",
-        "tell me about my workout split", "what's my workout split",
-    ))
-
-
-def _split_summary(payload) -> str:
-    if isinstance(payload, list) and len(payload) == 1:
-        payload = payload[0]
-    if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except ValueError:
-            return "I retrieved your workout split from Preacher Clan."
-    if isinstance(payload, dict) and "split" in payload:
-        payload = payload["split"]
-    if not isinstance(payload, dict):
-        return "I retrieved your workout split from Preacher Clan."
-    title = payload.get("split_name") or "Your current workout split"
-    lines = [f"{title}"]
-    if payload.get("description"):
-        lines.append(str(payload["description"]))
-    days = payload.get("days") or {}
-    for day, exercises in days.items():
-        if not exercises:
-            continue
-        names = []
-        for exercise in exercises:
-            if isinstance(exercise, dict):
-                name = exercise.get("name", "Exercise")
-                sets, reps = exercise.get("sets"), exercise.get("reps")
-                names.append(f"{name} ({sets} × {reps})" if sets and reps else str(name))
-            else:
-                names.append(str(exercise))
-        lines.append(f"{day}: " + ", ".join(names))
-    if len(lines) == 1:
-        lines.append("No exercises are currently scheduled.")
-    return "\n".join(lines)
-
-
 async def _compact_if_needed(agent, config, current_message: str) -> AsyncIterator[dict]:
     """Stream a summary and replace old checkpoint messages before the next turn."""
     snapshot = await agent.aget_state(config)
@@ -246,19 +202,6 @@ async def stream_chat_response(
 ) -> AsyncIterator[dict]:
     """Yield versioned UI events for a backend-validated user principal."""
     yield {"type": "status", "status": "thinking"}
-    # Read the user's active split directly from the authenticated MCP for this
-    # common account-specific question. This avoids asking the LLM to guess a
-    # function name (the traceback showed it inventing update_workout_group).
-    if approval_decision is None and _is_current_split_question(message):
-        tools = await get_preacherclan_tools(mcp_token)
-        split_tool = next(tool for tool in tools if tool.name == "get_current_workout_split")
-        yield {"type": "tool_start", "tool": split_tool.name}
-        raw = await split_tool.ainvoke({})
-        rendered = _structured_tool_output(raw)
-        yield {"type": "ui_component", "component": "workout_split", "data": rendered}
-        yield {"type": "text_delta", "content": _split_summary(rendered)}
-        yield {"type": "done"}
-        return
     # Keep slow network search and model calls off FastAPI's event loop.
     from langchain_core.tools import tool
 

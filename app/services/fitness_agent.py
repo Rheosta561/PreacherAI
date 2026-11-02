@@ -8,8 +8,22 @@ from pathlib import Path
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
-WRITE_TOOL_NAMES = {"update_workout_split"}
-REQUIRED_MCP_TOOLS = {"get_user_context", "get_current_workout_split", "update_workout_split"}
+WRITE_ACTIONS = ("create", "update", "delete", "remove", "add", "set", "assign", "complete", "cancel")
+
+
+def _requires_human_review(tool) -> bool:
+    """Use MCP annotations when available, with a conservative write-name fallback."""
+    metadata = getattr(tool, "metadata", None) or {}
+    annotations = metadata.get("annotations", metadata) if isinstance(metadata, dict) else {}
+    if isinstance(annotations, dict) and annotations.get("readOnlyHint") is True:
+        return False
+    if isinstance(annotations, dict) and (
+        annotations.get("destructiveHint") is True
+        or annotations.get("writeHint") is True
+    ):
+        return True
+    name = tool.name.lower().replace("-", "_").split("_")
+    return bool(name and name[0] in WRITE_ACTIONS)
 
 
 async def get_preacherclan_tools(oauth_access_token: str):
@@ -30,12 +44,6 @@ async def get_preacherclan_tools(oauth_access_token: str):
     tools = await client.get_tools()
     names = {tool.name for tool in tools}
     logger.info("Connected to Preacher Clan MCP url=%s tools=%s", settings.PREACHERCLAN_MCP_URL, sorted(names))
-    missing = REQUIRED_MCP_TOOLS - names
-    if missing:
-        raise RuntimeError(
-            "Preacher Clan MCP connection is missing required tools: "
-            f"{', '.join(sorted(missing))}; available tools: {', '.join(sorted(names)) or '(none)'}"
-        )
     return tools
 
 
@@ -75,17 +83,30 @@ async def create_fitness_agent(oauth_access_token: str, *, checkpointer, extra_t
                 "description": "Review this workout split change before it is saved.",
             }
             for tool in tools
-            if tool.name in WRITE_TOOL_NAMES
+            if _requires_human_review(tool)
         },
         description_prefix="Human approval required before workout changes.",
     )
+    available_tools = "\n".join(
+        f"- {tool.name}: {getattr(tool, 'description', '') or 'No description provided.'}"
+        for tool in tools
+    )
     agent = create_agent(
-        model=ChatGroq(model=settings.GROQ_MODEL, api_key=settings.GROQ_API_KEY),
+        # Let LangGraph receive an unexpected provider tool name as a tool
+        # error, so it can recover on the next turn instead of Groq rejecting
+        # the whole completion before the graph gets the response.
+        model=ChatGroq(
+            model=settings.GROQ_MODEL,
+            api_key=settings.GROQ_API_KEY,
+            model_kwargs={"disable_tool_validation": True},
+        ),
         tools=[*tools, *(extra_tools or [])],
         system_prompt=(
             "You are the Preacher Clan fitness instructor. Use MCP tools for "
-            "the authenticated user's profile and workout split. The exact MCP read tool names are "
-            "get_user_context and get_current_workout_split; only update_workout_split writes data. User identity "
+            "the authenticated user's profile and workout split. The available "
+            "MCP tools discovered for this request are:\n"
+            f"{available_tools}\n"
+            "Select only a tool from this list and follow its input schema. Never invent a tool name. User identity "
             "comes from OAuth; never ask for or pass a user ID. Read the current "
             "split before replacing days when needed. Ask before writes if the "
             "requested change is ambiguous. MCP update calls require explicit "
