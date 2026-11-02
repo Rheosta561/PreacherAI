@@ -22,7 +22,9 @@ class Settings(BaseSettings):
     NVIDIA_EMBEDDING_DIMENSIONS: int = 2048
     NVIDIA_EMBEDDING_BATCH_SIZE: int = 16
     RAG_PDF_PATH: str = "Physical_Activity_Guidelines_2nd_edition.pdf"
-    CHROMA_PERSIST_DIRECTORY: str = ".chroma"
+    PINECONE_API_KEY: str | None = None
+    PINECONE_INDEX_NAME: str = "preacherclan-fitness"
+    PINECONE_NAMESPACE: str = "fitness-knowledge"
     RAG_CHUNK_SIZE: int = 900
     RAG_CHUNK_OVERLAP: int = 120
     RAG_INDEX_CHUNK_BATCH_SIZE: int = 32
@@ -33,16 +35,6 @@ class Settings(BaseSettings):
 
     # Concurrency cap for parallel chunk LLM extraction during ingestion.
     INGESTION_MAX_CONCURRENCY: int = 4
-
-    # Chroma configuration.
-    CHROMA_PERSIST_DIRECTORY: str = ".chroma"
-    # Chroma Cloud (hosted) settings. When CHROMA_USE_CLOUD is True and
-    # CHROMA_CLOUD_API_KEY is set, the vector store connects to Chroma Cloud
-    # instead of persisting locally.
-    CHROMA_USE_CLOUD: bool = False
-    CHROMA_CLOUD_API_KEY: str | None = None
-    CHROMA_CLOUD_TENANT: str | None = None
-    CHROMA_CLOUD_DATABASE: str | None = None
 
     model_config = SettingsConfigDict(
         env_file=".env",

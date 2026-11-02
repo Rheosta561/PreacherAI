@@ -16,7 +16,7 @@ htmlcov/
 .env.local
 .env.*.local
 
-# Chroma persistence (local mode)
+# Local vector-store artifacts (Pinecone is hosted)
 .chroma/
 
 # OS

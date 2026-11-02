@@ -10,8 +10,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install uv for dependency management
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+# Pin uv so image builds use the same resolver/tool version consistently.
+COPY --from=ghcr.io/astral-sh/uv:0.12.13 /uv /uvx /bin/
 
 # Compiler and headers are only used if a dependency needs a native build.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -21,8 +21,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy dependency files first for better layer caching
-COPY pyproject.toml uv.lock requirements.txt ./
+# pyproject.toml and uv.lock are authoritative for reproducible installs.
+COPY pyproject.toml uv.lock ./
 
 # Install Python dependencies
 RUN uv sync --frozen --no-cache --no-dev --no-editable
@@ -31,9 +31,10 @@ RUN uv sync --frozen --no-cache --no-dev --no-editable
 COPY app ./app
 COPY config ./config
 
-# No PDF assets or Chroma index are baked into the image. The vector index is
+# No PDF assets or Pinecone index are baked into the image. The vector index is
 # populated exclusively through the ingestion REST API:
 #   POST /api/v1/rag/index/pdf  (multipart PDF upload)
+#   POST /api/v1/rag/index/configured-pdfs  (PDF(s) mounted into the container)
 #   POST /api/v1/rag/index/web  (public web article URL)
 # See README.md for examples.
 
@@ -62,14 +63,11 @@ COPY --from=builder /app/config ./config
 # Make the venv first on PATH
 ENV PATH="/app/.venv/bin:$PATH"
 
-# Chroma local persistence directory (used when CHROMA_USE_CLOUD=false)
-VOLUME ["/app/.chroma"]
-
 EXPOSE 8000
 
 USER appuser
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD curl -f http://localhost:8000/health || exit 1
+    CMD-SHELL curl --fail --silent --show-error "http://127.0.0.1:${PORT:-8000}/health" >/dev/null || exit 1
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host ${APP_HOST:-0.0.0.0} --port ${PORT:-8000}"]

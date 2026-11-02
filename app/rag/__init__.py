@@ -1,1 +1,1 @@
-"""PDF chunking, Nemotron embeddings, and persistent vector search."""
+"""PDF chunking, hosted embeddings, and Pinecone document search."""

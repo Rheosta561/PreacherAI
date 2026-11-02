@@ -1,15 +1,14 @@
 # Preacher Clan Fitness Agent
 
 FastAPI service for a streaming fitness agent. It combines Groq-hosted chat,
-Chroma-backed RAG over physical activity training PDF(s), NVIDIA-hosted
-Nemotron 3.5 Embed 1B embeddings, NVIDIA-hosted Nemotron Safety Guard guardrails,
+Pinecone-backed RAG over physical activity training PDF(s), schema-selected
+hosted embeddings, NVIDIA-hosted Nemotron Safety Guard guardrails,
 fitness-focused web search, and the Preacher Clan OAuth-protected MCP tools.
 TTS is not part of this service.
 
 ## Features
 
-- **Multi-document RAG**: index uploaded PDFs and public web articles into one Chroma collection.
-- **Chroma Cloud**: optional hosted vector store instead of local persistence.
+- **Multi-document RAG**: index uploaded PDFs and public web articles into a Pinecone index.
 - **Chat API auth**: `x-chatAuth-header` secret header protects all chat endpoints.
 - **Knowledge graph ingestion**: separate `/api/v1/ingest/*` endpoints populate Neo4j.
 - **Streaming chat**: Server-Sent Events with RAG citations, MCP tool calls, and guardrails.
@@ -17,8 +16,10 @@ TTS is not part of this service.
 ## Setup
 
 Requirements: Python 3.12+, `uv`, a running Preacher Clan backend/MCP server,
-a Groq API key, and an NVIDIA API key for hosted guardrail and embedding
-inference.
+a Groq API key, NVIDIA API key for hosted guardrails, and Pinecone API key for
+the hosted vector index. NVIDIA embedding inference is used for indexes with a
+`dense_vector` schema field; Pinecone integrated embedding is used when the
+schema declares a text field with `embed`.
 
 ### 1. Configure and start dependencies
 
@@ -26,7 +27,7 @@ From the chat-service root:
 
 ```bash
 cp .env.example .env
-# Edit .env and set GROQ_API_KEY, NVIDIA_API_KEY, and CHAT_AUTH_SECRET. Do not commit .env.
+# Edit .env and set GROQ_API_KEY, NVIDIA_API_KEY, PINECONE_API_KEY, and CHAT_AUTH_SECRET. Do not commit .env.
 uv sync
 ```
 
@@ -34,25 +35,27 @@ Start the Preacher Clan backend from its own project using its normal
 development command. The backend must have MCP OAuth enabled and reachable at
 the URLs configured in `.env`.
 
-Chat inference runs through Groq using `GROQ_MODEL`. Embedding inference is
-remote:
-`nvidia/nemotron-3.5-embed-1b` is called at NVIDIA's hosted preview endpoint;
-the endpoint is listed as free, but is subject to NVIDIA's trial terms, quotas,
-and availability. The NVIDIA model is not downloaded into this app. NVIDIA's
-hosted API accepts `input_type=passage` for indexing and `input_type=query`
-for retrieval; those modes must match the intended use.
+Chat inference runs through Groq using `GROQ_MODEL`. RAG embedding behavior is
+read from the Pinecone index schema. The index currently configured for this
+project declares `chunk_text` with Pinecone integrated model
+`llama-text-embed-v2`, so Pinecone embeds indexed and query text. To use hosted
+NVIDIA Nemotron 3.5 Embed 1B instead, configure a dense-vector schema field
+with dimension `2048` and cosine metric; the service will create passage and
+query embeddings through NVIDIA's hosted endpoint. No embedding model is
+downloaded locally.
 
 At startup, the service does **not** build the RAG vector index. Use the RAG
 index endpoints below to upload PDF bytes or provide a public article URL.
-They extract and chunk text, generate NVIDIA Nemotron embeddings, and store
-vectors in Chroma. This is separate from `/api/v1/ingest/*`, which writes
-structured knowledge to Neo4j. The vector index is stored in `.chroma/` (or
-Chroma Cloud when configured); mount `.chroma/` as a persistent volume when
-using local Chroma.
+They extract and chunk text, then use the Pinecone Documents API. Create an
+index schema with either an integrated `embed` text field or a `dense_vector`
+field. The service detects the schema and uses Pinecone's integrated model or
+NVIDIA Nemotron accordingly. This is separate from the legacy
+`/api/v1/ingest/*` Neo4j graph ingestion API. For chat RAG documents, use
+`/api/v1/rag/index/*` only.
 
 The Docker image does **not** contain any PDF asset files or a pre-built
-Chroma index. You must run ingestion against the running container after it
-starts.
+Pinecone index. Configure `PINECONE_API_KEY`, `PINECONE_INDEX_NAME`, and
+`PINECONE_NAMESPACE`, then run ingestion against the running container.
 
 ### 2. Start the chat API
 
@@ -72,12 +75,18 @@ need access to a path on your computer. Web indexing fetches and extracts the
 article at a public HTTP(S) URL.
 
 ```bash
+# Confirm Pinecone credentials and namespace readiness (no secrets returned).
+curl -sS http://127.0.0.1:8000/api/v1/rag/index/status
+
+# Index the PDF file or directory configured with RAG_PDF_PATH.
+curl -X POST http://127.0.0.1:8000/api/v1/rag/index/configured-pdfs
+
 # Upload and index a local PDF (50 MB maximum)
-curl -X POST http://localhost:8000/api/v1/rag/index/pdf \
+curl -X POST http://127.0.0.1:8000/api/v1/rag/index/pdf \
   -F "file=@/absolute/path/to/manual.pdf"
 
 # Fetch and index a public web article
-curl -X POST http://localhost:8000/api/v1/rag/index/web \
+curl -X POST http://127.0.0.1:8000/api/v1/rag/index/web \
   -H "Content-Type: application/json" \
   -d '{"url":"https://example.com/article"}'
 ```
@@ -85,8 +94,16 @@ curl -X POST http://localhost:8000/api/v1/rag/index/web \
 The response reports `success`, `chunks_indexed`, and `already_indexed`.
 Repeated indexing of an unchanged source does not add duplicate chunks;
 updated article content replaces its prior chunks. Confirm the vector index is
-ready with `GET /health` (`rag_index_ready: true`). NVIDIA hosted embedding
-inference requires `NVIDIA_API_KEY`.
+ready with `GET /api/v1/rag/index/status` (`ready: true`) or `GET /health`
+(`rag_index_ready: true`). The status endpoint returns the Pinecone backend,
+index, namespace, embedding provider/model, configuration state, and vector
+count without exposing the API key. NVIDIA hosted embeddings require
+`NVIDIA_API_KEY` only when using a `dense_vector` schema field.
+Indexing requests and failures are logged by the `app.api.routes.rag_index`
+and `app.services.rag_service` loggers; uncaught failures include a traceback.
+
+The `/api/v1/ingest/*` routes are the separate Neo4j graph ingestion pipeline.
+They do not populate the Pinecone RAG index.
 
 ### Docker
 
@@ -97,18 +114,11 @@ docker build -t preacherclan-fitness .
 docker run -p 8000:8000 --env-file .env preacherclan-fitness
 ```
 
-Or with Docker Compose:
-
-```bash
-docker-compose up --build
-```
-
 The image contains no PDFs or pre-built index. Upload a PDF and index article
-URLs after the container starts. Persist local Chroma data across restarts:
-
-```bash
-docker run -p 8000:8000 --env-file .env -v preacherclan-chroma:/app/.chroma preacherclan-fitness
-```
+URLs after the container starts. Pinecone stores vectors remotely, so no local
+vector volume is needed.
+For platforms that assign a dynamic port, the container reads `PORT` at
+startup; the local default is `8000`.
 
 ## Guardrails
 
@@ -128,7 +138,7 @@ matching `CHAT_AUTH_SECRET` from `.env`. Requests without a matching header
 receive `401 Unauthorized`.
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/chat \
+curl -X POST http://127.0.0.1:8000/api/v1/chat \
   -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
   -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
@@ -196,12 +206,12 @@ The chat API has no passages to retrieve until you ingest at least one
 document. Ingest a local PDF or article URL:
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/ingest \
+curl -X POST http://127.0.0.1:8000/api/v1/ingest \
   -H "Content-Type: application/json" \
   -d '{"source": "./Physical_Activity_Guidelines_2nd_edition.pdf"}'
 
 # Or ingest many sources at once:
-curl -X POST http://localhost:8000/api/v1/ingest/batch \
+curl -X POST http://127.0.0.1:8000/api/v1/ingest/batch \
   -H "Content-Type: application/json" \
   -d '{"sources": ["./Physical_Activity_Guidelines_2nd_edition.pdf"]}'
 ```
@@ -216,7 +226,7 @@ This request should stream `conversation`, `status`, `tool_start`, a
 events, and `done`:
 
 ```bash
-curl -N -X POST http://localhost:8000/api/v1/chat \
+curl -N -X POST http://127.0.0.1:8000/api/v1/chat \
   -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
   -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
@@ -233,7 +243,7 @@ Ask for a current evidence-based answer; the agent should call the fitness-only
 search tool and emit a `fitness_sources` component with the result URLs:
 
 ```bash
-curl -N -X POST http://localhost:8000/api/v1/chat \
+curl -N -X POST http://127.0.0.1:8000/api/v1/chat \
   -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
   -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
@@ -246,7 +256,7 @@ This should invoke the authenticated MCP tools and emit a `workout_split`
 component. The backend resolves the account from the login token:
 
 ```bash
-curl -N -X POST http://localhost:8000/api/v1/chat \
+curl -N -X POST http://127.0.0.1:8000/api/v1/chat \
   -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
   -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
@@ -269,7 +279,7 @@ Request a change using a test split/day, review the `approval_required` proposal
 then resume the same conversation with an explicit decision:
 
 ```bash
-curl -N -X POST http://localhost:8000/api/v1/chat \
+curl -N -X POST http://127.0.0.1:8000/api/v1/chat \
   -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
   -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
   -H "X-PreacherClan-MCP-Token: $PREACHERCLAN_MCP_TOKEN" \
@@ -281,7 +291,7 @@ If the agent asks a follow-up, answer it in the same conversation. Once it
 emits a proposal and `approval_required`, approve or reject it explicitly:
 
 ```bash
-curl -N -X POST http://localhost:8000/api/v1/chat \
+curl -N -X POST http://127.0.0.1:8000/api/v1/chat \
   -H "x-chatAuth-header: $CHAT_AUTH_SECRET" \
   -H "Authorization: Bearer $PREACHERCLAN_ACCESS_TOKEN" \
   -H "X-PreacherClan-MCP-Token: $PREACHERCLAN_MCP_TOKEN" \
@@ -298,7 +308,7 @@ development and never put tokens in URLs or logs.
 Ingest many PDFs or article URLs at once:
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/ingest/batch \
+curl -X POST http://127.0.0.1:8000/api/v1/ingest/batch \
   -H "Content-Type: application/json" \
   -d '{"sources": ["./data/manual1.pdf", "./data/manual2.pdf", "https://example.com/article"]}'
 ```
@@ -345,18 +355,16 @@ are discarded.
 | `CONTEXT_COMPACTION_THRESHOLD` | fraction of context budget that triggers compaction | `0.8` |
 | `CONTEXT_KEEP_RECENT_TURNS` | recent user turns kept verbatim after compaction | `4` |
 | `CONTEXT_SUMMARY_MAX_TOKENS` | maximum tokens for compacted summary | `1200` |
-| `NVIDIA_API_KEY` | NVIDIA hosted guardrail and embedding API key | Required |
+| `NVIDIA_API_KEY` | NVIDIA hosted guardrail and optional embedding API key | Required for guardrails |
 | `NVIDIA_EMBEDDING_MODEL` | embedding model ID | `nvidia/nemotron-3.5-embed-1b` |
-| `NVIDIA_EMBEDDING_DIMENSIONS` | Chroma vector size | `2048` |
+| `NVIDIA_EMBEDDING_DIMENSIONS` | expected vector field dimension when using Nemotron | `2048` |
 | `NVIDIA_EMBEDDING_BATCH_SIZE` | texts sent per embedding request | `16` |
+| `PINECONE_API_KEY` | Pinecone hosted database API key | Required |
+| `PINECONE_INDEX_NAME` | existing Pinecone schema index | `preacherclan-fitness-vectors` |
+| `PINECONE_NAMESPACE` | namespace used for fitness RAG data | `fitness-knowledge` |
 | `RAG_PDF_PATH` | Optional initial PDF path or directory for `initialize_vector_store()` | `Physical_Activity_Guidelines_2nd_edition.pdf` |
-| `CHROMA_PERSIST_DIRECTORY` | persistent vector storage | `.chroma` |
-| `CHROMA_USE_CLOUD` | use Chroma Cloud instead of local persistence | `false` |
-| `CHROMA_CLOUD_API_KEY` | Chroma Cloud API key | Required when cloud enabled |
-| `CHROMA_CLOUD_TENANT` | Chroma Cloud tenant | Required when cloud enabled |
-| `CHROMA_CLOUD_DATABASE` | Chroma Cloud database | Required when cloud enabled |
 | `RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP` | chunking settings in characters | `900` / `120` |
-| `RAG_INDEX_CHUNK_BATCH_SIZE` | chunks added to Chroma per batch | `32` |
+| `RAG_INDEX_CHUNK_BATCH_SIZE` | chunks upserted to Pinecone per batch | `32` |
 | `RAG_TOP_K` | retrieved passages per manual search | `4` |
 | `INGESTION_MAX_CONCURRENCY` | max concurrent chunk LLM extractions during ingestion | `4` |
 | `CHAT_AUTH_SECRET` | secret compared against `x-chatAuth-header` for chat API access | Required |
