@@ -9,6 +9,34 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 WRITE_TOOL_NAMES = {"update_workout_split"}
+REQUIRED_MCP_TOOLS = {"get_user_context", "get_current_workout_split", "update_workout_split"}
+
+
+async def get_preacherclan_tools(oauth_access_token: str):
+    """Connect to the authenticated user's MCP and verify its expected tools."""
+    if not settings.PREACHERCLAN_MCP_URL:
+        raise RuntimeError("PREACHERCLAN_MCP_URL is not configured")
+    if not oauth_access_token or any(char.isspace() for char in oauth_access_token):
+        raise ValueError("A valid MCP OAuth access token is required")
+    from langchain_mcp_adapters.client import MultiServerMCPClient
+
+    client = MultiServerMCPClient({
+        "preacherclan": {
+            "transport": "streamable_http",
+            "url": settings.PREACHERCLAN_MCP_URL,
+            "headers": {"Authorization": f"Bearer {oauth_access_token}"},
+        }
+    })
+    tools = await client.get_tools()
+    names = {tool.name for tool in tools}
+    logger.info("Connected to Preacher Clan MCP url=%s tools=%s", settings.PREACHERCLAN_MCP_URL, sorted(names))
+    missing = REQUIRED_MCP_TOOLS - names
+    if missing:
+        raise RuntimeError(
+            "Preacher Clan MCP connection is missing required tools: "
+            f"{', '.join(sorted(missing))}; available tools: {', '.join(sorted(names)) or '(none)'}"
+        )
+    return tools
 
 
 async def create_fitness_agent(oauth_access_token: str, *, checkpointer, extra_tools=None):
@@ -25,20 +53,12 @@ async def create_fitness_agent(oauth_access_token: str, *, checkpointer, extra_t
         raise RuntimeError("NVIDIA_API_KEY is required for hosted NeMo Guardrails")
     os.environ.setdefault("NVIDIA_API_KEY", settings.NVIDIA_API_KEY)
 
-    from langchain_mcp_adapters.client import MultiServerMCPClient
     from langchain.agents import create_agent
     from langchain.agents.middleware import HumanInTheLoopMiddleware
     from nemoguardrails.integrations.langchain.middleware import GuardrailsMiddleware
     from langchain_groq import ChatGroq
 
-    client = MultiServerMCPClient({
-        "preacherclan": {
-            "transport": "streamable_http",
-            "url": settings.PREACHERCLAN_MCP_URL,
-            "headers": {"Authorization": f"Bearer {oauth_access_token}"},
-        }
-    })
-    tools = await client.get_tools()
+    tools = await get_preacherclan_tools(oauth_access_token)
     guardrails_path = Path(settings.NEMO_GUARDRAILS_CONFIG)
     if not guardrails_path.is_absolute():
         guardrails_path = Path(__file__).resolve().parents[2] / guardrails_path
@@ -64,7 +84,8 @@ async def create_fitness_agent(oauth_access_token: str, *, checkpointer, extra_t
         tools=[*tools, *(extra_tools or [])],
         system_prompt=(
             "You are the Preacher Clan fitness instructor. Use MCP tools for "
-            "the authenticated user's profile and workout split. User identity "
+            "the authenticated user's profile and workout split. The exact MCP read tool names are "
+            "get_user_context and get_current_workout_split; only update_workout_split writes data. User identity "
             "comes from OAuth; never ask for or pass a user ID. Read the current "
             "split before replacing days when needed. Ask before writes if the "
             "requested change is ambiguous. MCP update calls require explicit "
