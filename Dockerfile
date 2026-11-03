@@ -68,6 +68,6 @@ EXPOSE 8000
 USER appuser
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD-SHELL curl --fail --silent --show-error "http://127.0.0.1:${PORT:-8000}/health" >/dev/null || exit 1
+    CMD curl --fail --silent --show-error "http://127.0.0.1:${PORT:-8000}/health" >/dev/null || exit 1
 
 CMD ["sh", "-c", "exec uvicorn app.main:app --host ${APP_HOST:-0.0.0.0} --port ${PORT:-8000}"]
