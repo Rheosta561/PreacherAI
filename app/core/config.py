@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     PREACHERCLAN_MCP_URL: str = "http://localhost:3000/mcp"
     GROQ_API_KEY: str
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
-    GROQ_CONTEXT_WINDOW_TOKENS: int = 131072
+    GROQ_CONTEXT_WINDOW_TOKENS: int = 2000
     CONTEXT_COMPACTION_THRESHOLD: float = 0.8
     CONTEXT_KEEP_RECENT_TURNS: int = 4
     CONTEXT_SUMMARY_MAX_TOKENS: int = 1200

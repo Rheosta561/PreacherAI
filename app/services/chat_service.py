@@ -15,6 +15,7 @@ from app.services.fitness_agent import (
     exchange_login_token_for_mcp,
     validate_user_mcp_token,
 )
+from app.services.datetime_agent import get_current_server_datetime_tool
 from app.services.fitness_search import fitness_web_search
 from app.services.rag_service import retrieve_training_passages
 
@@ -224,7 +225,11 @@ async def stream_chat_response(
     agent = await create_fitness_agent(
         mcp_token,
         checkpointer=checkpointer,
-        extra_tools=[search_tool, search_training_manual],
+        extra_tools=[
+            search_tool,
+            search_training_manual,
+            get_current_server_datetime_tool,
+        ],
     )
     config = {"configurable": {"thread_id": f"{subject}:{conversation_id}"}}
     if approval_decision is None:
