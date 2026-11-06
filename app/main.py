@@ -17,6 +17,7 @@ from app.api.routes.chat import router as chat_router
 from app.api.routes.ingestion import router as ingestion_router
 from app.api.routes.rag_index import router as rag_index_router
 from app.core.config import settings
+from app.core.langfuse import init_langfuse, shutdown_langfuse
 from app.services.rag_service import get_index_status
 
 logging.basicConfig(
@@ -29,12 +30,14 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    init_langfuse()
     logger.info(
         "Starting Preacher Clan Fitness Chat with hosted Pinecone RAG index=%s namespace=%s",
         settings.PINECONE_INDEX_NAME,
         settings.PINECONE_NAMESPACE,
     )
     yield
+    shutdown_langfuse()
     logger.info("Shutting down Preacher Clan Fitness Chat")
 
 

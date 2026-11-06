@@ -10,13 +10,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from app.core.config import settings
+from app.core.langfuse import start_chat_observation
 from app.services.fitness_agent import (
     create_fitness_agent,
     exchange_login_token_for_mcp,
     validate_user_mcp_token,
 )
-from app.services.datetime_agent import get_current_server_datetime_tool
-from app.services.fitness_search import fitness_web_search
+from app.services.fitness_search import fitness_web_search, youtube_video_search
 from app.services.rag_service import retrieve_training_passages
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,7 @@ def _ui_type(tool_name: str) -> str:
         "get_current_workout_split": "workout_split",
         "update_workout_split": "workout_update",
         "fitness_web_search": "fitness_sources",
+        "youtube_video_search": "fitness_sources",
         "search_training_manual": "training_references",
     }.get(tool_name, "tool_result")
 
@@ -203,10 +204,68 @@ async def stream_chat_response(
 ) -> AsyncIterator[dict]:
     """Yield versioned UI events for a backend-validated user principal."""
     yield {"type": "status", "status": "thinking"}
+    observation = start_chat_observation(
+        user_id=subject,
+        session_id=conversation_id,
+        message=message,
+    )
+    response_text = ""
+    approval_pending = False
+    try:
+        async for item in _stream_chat_response_events(
+            conversation_id,
+            message,
+            mcp_token,
+            subject,
+            approval_decision,
+        ):
+            if item.get("type") == "text_delta":
+                response_text += str(item.get("content", ""))
+            elif item.get("type") == "approval_required":
+                approval_pending = True
+            yield item
+        if observation is not None:
+            try:
+                observation.update(
+                    output=response_text
+                    or (
+                        "Workout update awaiting approval"
+                        if approval_pending
+                        else "Workout update decision processed"
+                    )
+                )
+            except Exception:
+                logger.exception("Could not annotate Langfuse chat span")
+    except Exception as exc:
+        if observation is not None:
+            try:
+                observation.update(
+                    level="ERROR",
+                    status_message=type(exc).__name__,
+                )
+            except Exception:
+                logger.exception("Could not annotate failed Langfuse chat span")
+        raise
+    finally:
+        if observation is not None:
+            try:
+                observation.end()
+            except Exception:
+                logger.exception("Could not finish Langfuse chat span")
+
+
+async def _stream_chat_response_events(
+    conversation_id: str,
+    message: str,
+    mcp_token: str,
+    subject: str,
+    approval_decision: str | None,
+) -> AsyncIterator[dict]:
     # Keep slow network search and model calls off FastAPI's event loop.
     from langchain_core.tools import tool
 
     search_tool = tool(fitness_web_search)
+    youtube_search_tool = tool(youtube_video_search)
 
     @tool
     async def search_training_manual(query: str) -> list[dict]:
@@ -227,8 +286,8 @@ async def stream_chat_response(
         checkpointer=checkpointer,
         extra_tools=[
             search_tool,
+            youtube_search_tool,
             search_training_manual,
-            get_current_server_datetime_tool,
         ],
     )
     config = {"configurable": {"thread_id": f"{subject}:{conversation_id}"}}
@@ -240,7 +299,6 @@ async def stream_chat_response(
         agent_input = Command(resume={"decisions": [{"type": approval_decision}]})
     else:
         agent_input = {"messages": [HumanMessage(content=message)]}
-    text_was_streamed = False
     approval_pending = False
     async for event in agent.astream_events(
         agent_input, config=config, version="v2"
@@ -249,12 +307,10 @@ async def stream_chat_response(
         name = event.get("name", "")
         data = event.get("data", {})
         if kind == "on_chat_model_stream":
-            chunk = data.get("chunk")
-            content = getattr(chunk, "content", "")
-            text = _content_text(content)
-            if text:
-                text_was_streamed = True
-                yield {"type": "text_delta", "content": text}
+            # Do not send model tokens before NeMo's output rail has approved
+            # the final response. The filtered checkpoint state is emitted
+            # after the graph completes below.
+            continue
         elif kind == "on_tool_start":
             yield {"type": "tool_start", "tool": name}
         elif kind == "on_tool_end":
@@ -265,12 +321,12 @@ async def stream_chat_response(
             if isinstance(output, dict) and output.get("__interrupt__"):
                 approval_pending = True
                 yield {"type": "approval_required", "data": output["__interrupt__"]}
-            elif not text_was_streamed:
-                final_text = _assistant_text_from_state(output)
-                if final_text:
-                    text_was_streamed = True
-                    yield {"type": "text_delta", "content": final_text}
-    if not text_was_streamed and not approval_pending:
+    if not approval_pending:
+        final_state = await agent.aget_state(config)
+        final_text = _assistant_text_from_state(final_state.values)
+        if final_text:
+            yield {"type": "text_delta", "content": final_text}
+    if not approval_pending and not final_text:
         yield {
             "type": "error",
             "message": "The assistant finished without a response. Please try again.",

@@ -12,6 +12,7 @@ TTS is not part of this service.
 - **Chat API auth**: `x-chatAuth-header` secret header protects all chat endpoints.
 - **Knowledge graph ingestion**: separate `/api/v1/ingest/*` endpoints populate Neo4j.
 - **Streaming chat**: Server-Sent Events with RAG citations, MCP tool calls, and guardrails.
+- **Lagertha**: a female fitness guide with a disciplined, strategic Viking shieldmaiden-inspired voice.
 
 ## Setup
 
@@ -250,6 +251,11 @@ curl -N -X POST http://127.0.0.1:8000/api/v1/chat \
   -d '{"message":"Find current authoritative guidance on warming up before strength training and cite the sources.","conversation_id":"web-search-smoke-1"}'
 ```
 
+For an exercise-plan change, Lagertha can also call `youtube_video_search` to
+find demonstrations. It returns only normalized YouTube watch URLs, and a
+search outage does not block a workout update. Saving the plan still requires
+the existing user approval step.
+
 ### 6. Smoke-test authenticated MCP reads
 
 This should invoke the authenticated MCP tools and emit a `workout_split`
@@ -342,6 +348,18 @@ limits result volume, and filters results to CDC, HHS, WHO, PubMed/NIH, ACE,
 ACSM, NHS, and Mayo Clinic. It uses open-source DDGS without an API key.
 Search providers may rate-limit or change; results outside the host allowlist
 are discarded.
+
+The `youtube_video_search` tool is reserved for exercise demonstrations. It
+requests YouTube-filtered video results, accepts only real 11-character YouTube
+video IDs from returned URLs, and emits canonical `youtube.com/watch` links for
+the workout card player. It runs off the ASGI event loop and degrades to no
+video links if the search provider fails.
+
+NeMo input screening remains enabled. Its hosted output classifier is disabled
+because it was rejecting ordinary fitness answers; the agent's fitness-only
+system instructions remain in force. Chat traces use a manually managed
+Langfuse request span instead of the synchronous LangChain callback, which
+avoids detaching OpenTelemetry context tokens across async worker contexts.
 
 ## Configuration
 

@@ -11,7 +11,9 @@ class Settings(BaseSettings):
     PREACHERCLAN_MCP_URL: str = "http://localhost:3000/mcp"
     GROQ_API_KEY: str
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
-    GROQ_CONTEXT_WINDOW_TOKENS: int = 2000
+    # Groq's llama-3.3-70b-versatile context limit. Keep aligned with .env.example
+    # so ordinary conversations don't trigger an unnecessary summary completion.
+    GROQ_CONTEXT_WINDOW_TOKENS: int = 131072
     CONTEXT_COMPACTION_THRESHOLD: float = 0.8
     CONTEXT_KEEP_RECENT_TURNS: int = 4
     CONTEXT_SUMMARY_MAX_TOKENS: int = 1200
@@ -35,6 +37,12 @@ class Settings(BaseSettings):
 
     # Concurrency cap for parallel chunk LLM extraction during ingestion.
     INGESTION_MAX_CONCURRENCY: int = 4
+
+    # Langfuse AI observability / tracing configuration.
+    LANGFUSE_PUBLIC_KEY: str | None = None
+    LANGFUSE_SECRET_KEY: str | None = None
+    LANGFUSE_HOST: str = "https://us.cloud.langfuse.com"
+    LANGFUSE_ENVIRONMENT: str = "development"
 
     model_config = SettingsConfigDict(
         env_file=".env",
