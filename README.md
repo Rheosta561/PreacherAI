@@ -123,12 +123,16 @@ startup; the local default is `8000`.
 
 ## Guardrails
 
-NeMo Guardrails checks both input and output with NVIDIA's hosted Nemotron
-Safety Guard model. This replaces the local jailbreak heuristic, so PyTorch,
-Transformers, and local detector weights are not needed. The hosted NVIDIA
-endpoint is a free preview and may rate-limit requests. The agent prompt also
-limits answers to fitness/exercise topics, treats retrieved text as untrusted
-references, and avoids medical diagnosis.
+NeMo Guardrails checks each user request before the agent runs and checks the
+completed assistant response before any text or tool-result cards are returned.
+The NVIDIA hosted classifier enforces a fitness-only scope: exercise, training,
+workout planning, non-diagnostic recovery or training nutrition, and supported
+Preacher Clan fitness features. Out-of-scope requests and classifier failures
+receive a short fitness redirect; they never bypass the gate. Human approval
+remains required for workout writes. Guardrails are checked once at each
+boundary, rather than on every tool-agent iteration, to limit latency. Each
+check times out after `GUARDRAILS_TIMEOUT_SECONDS` (4 seconds by default), and
+times out closed.
 
 ## Authentication and MCP permissions
 
@@ -387,6 +391,7 @@ avoids detaching OpenTelemetry context tokens across async worker contexts.
 | `INGESTION_MAX_CONCURRENCY` | max concurrent chunk LLM extractions during ingestion | `4` |
 | `CHAT_AUTH_SECRET` | secret compared against `x-chatAuth-header` for chat API access | Required |
 | `NEMO_GUARDRAILS_CONFIG` | NeMo policy directory | `config/guardrails` |
+| `GUARDRAILS_TIMEOUT_SECONDS` | Maximum time for one input or output policy check; timeout blocks the answer | `4` |
 
 `GET /health` reports service and vector-index readiness. The API returns `401`
 when the login token is missing or invalid, `401` when the chat auth header is

@@ -17,6 +17,11 @@ from app.services.fitness_agent import (
     validate_user_mcp_token,
 )
 from app.services.fitness_search import fitness_web_search, youtube_video_search
+from app.services.fitness_guardrails import (
+    BLOCKED_INPUT_MESSAGE,
+    BLOCKED_OUTPUT_MESSAGE,
+    is_in_scope,
+)
 from app.services.rag_service import retrieve_training_passages
 
 logger = logging.getLogger(__name__)
@@ -108,11 +113,21 @@ def _assistant_text_from_state(output) -> str:
     messages = output.get("messages", []) if isinstance(output, dict) else output
     if not isinstance(messages, (list, tuple)):
         return ""
-    for message in reversed(messages):
+
+    latest_user_index = max(
+        (index for index, message in enumerate(messages) if getattr(message, "type", "") == "human"),
+        default=-1,
+    )
+    if latest_user_index < 0:
+        return ""
+
+    current_turn_messages = messages[latest_user_index + 1 :]
+    for message in reversed(current_turn_messages):
         if getattr(message, "type", "") == "ai":
             text = _content_text(getattr(message, "content", ""))
-            if text.strip():
-                return text
+            # Do not fall back to an assistant answer from an earlier turn if
+            # this turn ended with an empty tool-call message.
+            return text if text.strip() else ""
     return ""
 
 
@@ -212,6 +227,19 @@ async def stream_chat_response(
     response_text = ""
     approval_pending = False
     try:
+        if approval_decision is None:
+            input_allowed = await is_in_scope(message, "user")
+            if not input_allowed:
+                response_text = BLOCKED_INPUT_MESSAGE
+                yield {"type": "text_delta", "content": BLOCKED_INPUT_MESSAGE}
+                yield {"type": "done"}
+                if observation is not None:
+                    try:
+                        observation.update(output=response_text)
+                    except Exception:
+                        logger.exception("Could not annotate blocked Langfuse chat span")
+                return
+
         async for item in _stream_chat_response_events(
             conversation_id,
             message,
@@ -300,6 +328,8 @@ async def _stream_chat_response_events(
     else:
         agent_input = {"messages": [HumanMessage(content=message)]}
     approval_pending = False
+    pending_approval = None
+    pending_ui_components: list[dict] = []
     async for event in agent.astream_events(
         agent_input, config=config, version="v2"
     ):
@@ -307,25 +337,40 @@ async def _stream_chat_response_events(
         name = event.get("name", "")
         data = event.get("data", {})
         if kind == "on_chat_model_stream":
-            # Do not send model tokens before NeMo's output rail has approved
-            # the final response. The filtered checkpoint state is emitted
-            # after the graph completes below.
+            # Hold all assistant text until the single final output check passes.
             continue
         elif kind == "on_tool_start":
             yield {"type": "tool_start", "tool": name}
         elif kind == "on_tool_end":
             rendered = _structured_tool_output(data.get("output"))
-            yield {"type": "ui_component", "component": _ui_type(name), "data": rendered}
+            pending_ui_components.append(
+                {"type": "ui_component", "component": _ui_type(name), "data": rendered}
+            )
         elif kind == "on_chain_end":
             output = data.get("output")
             if isinstance(output, dict) and output.get("__interrupt__"):
                 approval_pending = True
-                yield {"type": "approval_required", "data": output["__interrupt__"]}
+                pending_approval = output["__interrupt__"]
+    if approval_pending:
+        approval_text = json.dumps(pending_approval, ensure_ascii=False, default=str)
+        if await is_in_scope(approval_text, "assistant", user_message=message):
+            yield {"type": "approval_required", "data": pending_approval}
+        else:
+            yield {"type": "text_delta", "content": BLOCKED_OUTPUT_MESSAGE}
+            approval_pending = False
     if not approval_pending:
         final_state = await agent.aget_state(config)
         final_text = _assistant_text_from_state(final_state.values)
-        if final_text:
-            yield {"type": "text_delta", "content": final_text}
+        if final_text and final_text != BLOCKED_OUTPUT_MESSAGE:
+            output_allowed = await is_in_scope(final_text, "assistant", user_message=message)
+            if output_allowed:
+                for component in pending_ui_components:
+                    yield component
+                yield {"type": "text_delta", "content": final_text}
+            else:
+                yield {"type": "text_delta", "content": BLOCKED_OUTPUT_MESSAGE}
+        elif final_text == BLOCKED_OUTPUT_MESSAGE:
+            yield {"type": "text_delta", "content": BLOCKED_OUTPUT_MESSAGE}
     if not approval_pending and not final_text:
         yield {
             "type": "error",

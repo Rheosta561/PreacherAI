@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     CONTEXT_KEEP_RECENT_TURNS: int = 4
     CONTEXT_SUMMARY_MAX_TOKENS: int = 1200
     NEMO_GUARDRAILS_CONFIG: str = "config/guardrails"
+    GUARDRAILS_TIMEOUT_SECONDS: float = 4.0
     NVIDIA_API_KEY: str | None = None
     NVIDIA_EMBEDDING_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
     NVIDIA_EMBEDDING_MODEL: str = "nvidia/nemotron-3.5-embed-1b"
